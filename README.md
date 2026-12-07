@@ -1,177 +1,116 @@
-# An MCP-based Chatbot
+# xiaozhi-esp32-mesh-avatar
 
-(English | [中文](README_zh.md) | [日本語](README_ja.md))
+基于 [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)（v2.6.0 / ESP-IDF `release/v6.1`）改造的 **Mesh Avatar（`.mavatar`）动态角色固件**，通过离线烘焙透明动画序列帧 + LVGL 原生 `assets` 分区播放，在 ESP32-S3 上流畅驱动 2D 网格虚拟形象。
 
-## Introduction
+## 效果演示（录屏）
 
-📖 [XiaoZhi AI Guides & Help](https://docs.xiaozhi.me/en/)
+<!-- 将实机录屏拖拽到 GitHub 编辑器或放入 docs/ 后替换下方占位 -->
+> 🎬 实机演示录屏待补充（可将 `.mp4` / `.gif` 拖入此处或链接至 `docs/demo.mp4`）。
 
-👉 [Human: Give AI a camera vs AI: Instantly finds out the owner hasn't washed hair for three days【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)
+## 当前适配硬件
 
-👉 [Handcraft your AI girlfriend, beginner's guide【bilibili】](https://www.bilibili.com/video/BV1XnmFYLEJN/)
+目前**仅适配并实测以下一款机型**：
 
-As a voice interaction entry, the XiaoZhi AI chatbot leverages the AI capabilities of large models like Qwen / DeepSeek, and achieves multi-terminal control via the MCP protocol.
+| 项目 | 规格 |
+| --- | --- |
+| 开发板 | **Espressif ESP32-S3-BOX**（`CONFIG_BOARD_TYPE_ESP32_S3_BOX=y`，`SKU=esp-box`） |
+| 芯片 / 内存 | ESP32-S3，16MB Flash，8MB Octal PSRAM |
+| 屏幕 | 320×240 ILI9342C LCD |
+| 音频 | ES8311 + ES7210（双工，默认音量 **50%**，离线语音唤醒“你好小智”） |
+| 资源分区 | 8MB `assets` 分区（约 4.5MB 包含 11 组透明动画 GIF + WakeNet 唤醒模型） |
 
-<img src="docs/mcp-based-graph.jpg" alt="Control everything via MCP" width="320">
+## 相对上游的主要改动
 
-## Recent Updates
+1. **状态与口型同步**（[`main/application.h`](main/application.h)、[`main/application.cc`](main/application.cc)）：
+   - `listening` 状态切换为聆听动画；
+   - `speaking` 状态先显示思考动画（闭嘴），待真正收到 TTS 音频帧后再切换为说话口型动画；
+   - 播放期间屏蔽 `llm` 表情覆写，音频播放完毕（`MAIN_EVENT_PLAYBACK_DRAINED`）后自动切回对应情绪或 `neutral`。
+2. **默认音量调整为 50%**（[`main/audio/audio_codec.h`](main/audio/audio_codec.h)、[`main/audio/audio_codec.cc`](main/audio/audio_codec.cc)）：
+   - 首次启动默认输出音量为 `50%`（仍支持通过语音/MCP 动态调节并持久化到 NVS）。
+3. **预设配置**（[`sdkconfig.defaults.mavatar`](sdkconfig.defaults.mavatar)）：
+   - 针对 ESP32-S3-BOX 开启中文、`AFE` 离线唤醒（`wn9_nihaoxiaozhi_tts`）与自定义 `assets` 分区自动合入唤醒模型。
+   - 默认不开启设备端 AEC（保持 `kListeningModeAutoStop`），避免单扬声器回采导致说话中断。
+4. **两段完全解耦的素材工具链**（[`tools/mesh-avatar/`](tools/mesh-avatar/)）。
 
-- The project now requires ESP-IDF v6.0.1 or later. [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) is the recommended SDK branch. ESP-IDF 5.x is no longer supported. The current matrix contains 171 variants; ESP32-S31 builds require IDF 6.1 or later.
-- MQTT and BluFi cryptographic code has migrated to PSA Crypto. IDF 6 component splits and third-party dependency compatibility have also been addressed.
-- Audio pipeline concurrency, MQTT/UDP packet validation, and release-matrix selection have been hardened.
-- ESP32-P4 Rev1 and Rev3 are both supported on IDF 6 with ESP-SR 2.4.7.
+## 架构说明（两段解耦）
 
-### Features Implemented
+整个流程拆分为两个相互独立的阶段，你可以按需单独使用任意一段：
 
-- Wi-Fi, wired Ethernet, USB RNDIS, and ML307/EC801E or NT26 Cat.1 4G networking; supported boards can switch between Wi-Fi and 4G
-- Offline voice wake-up with [ESP-SR](https://github.com/espressif/esp-sr), including customizable wake words
-- Two communication transports: [WebSocket](docs/websocket.md) and [MQTT + UDP](docs/mqtt-udp.md)
-- Opus audio streaming with conventional streaming ASR + LLM + TTS pipelines and Realtime end-to-end voice models; AEC-capable hardware supports realtime full-duplex interaction
-- Speaker recognition, identifies the current speaker [3D Speaker](https://github.com/modelscope/3D-Speaker)
-- OLED / LCD displays with emoji and rich expression support, plus camera vision input on supported boards
-- Battery display and power management
-- 39 interface languages, with localized voice prompts where available and English fallback
-- ESP32, ESP32-C3, ESP32-C5, ESP32-C6, ESP32-S3, and ESP32-P4 chip platforms
-- Wi-Fi provisioning through hotspot or BluFi
-- Device-side MCP for device control (Speaker, LED, Servo, GPIO, etc.)
-- Cloud-side MCP to extend large model capabilities (smart home control, PC desktop operation, knowledge search, email, etc.)
-- Customizable wake words, fonts, emojis, and chat backgrounds with online web-based editing ([Custom Assets Generator](https://github.com/78/xiaozhi-assets-generator))
+```text
+阶段 1（离线转换，与 ESP32 无关）            阶段 2（ESP32 打包与烧录，与 .mavatar 无关）
+┌──────────────────────────────┐            ┌──────────────────────────────────────┐
+│  你的 .mavatar 角色文件       │            │  任意来源的透明 *.gif 动画目录          │
+│  + mesh-avatar-studio + Chrome│ ──*.gif──▶ │  pack_mavatar_assets.py → assets.bin │
+│  bake_mavatar.mjs + ffmpeg   │            │  build_and_flash.sh → ESP32-S3-BOX   │
+└──────────────────────────────┘            └──────────────────────────────────────┘
+```
 
-## Hardware
+> **隐私与模型说明**：本仓库**不包含**任何 `.mavatar` 模型文件或烘焙产物（`assets_out/` 与 `*.mavatar` 已加入 `.gitignore`），请使用你自己的 `.mavatar` 模型或任意透明 GIF 动画素材。
 
-### Breadboard DIY Practice
+---
 
-Follow the step-by-step breadboard tutorial:
+## 快速开始
 
-👉 [ESP32-S3 Breadboard Tutorial](https://docs.xiaozhi.me/en/hardware/breadboard-esp32-s3.html)
+### 阶段 1：将 `.mavatar` 离线转换为透明 GIF（独立步骤）
 
-Breadboard demo:
+如果你已有符合命名的 11 个透明 GIF 文件，可以**直接跳过阶段 1**，进入阶段 2。
 
-![Breadboard Demo](docs/v1/wiring2.jpg)
+前置依赖：
+- Node.js 18+
+- `ffmpeg`、`unzip`
+- 本机已安装 Google Chrome / Chromium
+- 本地可访问的 `mesh-avatar-studio` 目录（含已安装的 `vite`、`playwright` 依赖）
 
-### Supports 138 Board Directories and 171 Release Variants (Partial List)
+```bash
+node tools/mesh-avatar/bake_mavatar.mjs \
+  --input /path/to/your_avatar.mavatar \
+  --studio /path/to/mesh-avatar-studio \
+  --out ./assets_out/gif
+```
 
-- <a href="https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban" target="_blank" title="LiChuang ESP32-S3 Development Board">LiChuang ESP32-S3 Development Board</a>
-- <a href="https://github.com/espressif/esp-box" target="_blank" title="Espressif ESP32-S3-BOX-3">Espressif ESP32-S3-BOX-3</a>
-- <a href="https://docs.m5stack.com/zh_CN/core/CoreS3" target="_blank" title="M5Stack CoreS3">M5Stack CoreS3</a>
-- <a href="https://docs.m5stack.com/en/atom/Atomic%20Echo%20Base" target="_blank" title="AtomS3R + Echo Base">M5Stack AtomS3R + Echo Base</a>
-- <a href="https://gf.bilibili.com/item/detail/1108782064" target="_blank" title="Magic Button 2.4">Magic Button 2.4</a>
-- <a href="https://www.waveshare.net/shop/ESP32-S3-Touch-AMOLED-1.8.htm" target="_blank" title="Waveshare ESP32-S3-Touch-AMOLED-1.8">Waveshare ESP32-S3-Touch-AMOLED-1.8</a>
-- <a href="https://github.com/Xinyuan-LilyGO/T-Circle-S3" target="_blank" title="LILYGO T-Circle-S3">LILYGO T-Circle-S3</a>
-- <a href="https://oshwhub.com/tenclass01/xmini_c3" target="_blank" title="XiaGe Mini C3">XiaGe Mini C3</a>
-- <a href="https://oshwhub.com/movecall/cuican-ai-pendant-lights-up-y" target="_blank" title="Movecall CuiCan ESP32S3">CuiCan AI Pendant</a>
-- <a href="https://github.com/WMnologo/xingzhi-ai" target="_blank" title="WMnologo-Xingzhi-1.54">WMnologo-Xingzhi-1.54TFT</a>
-- <a href="https://www.seeedstudio.com/SenseCAP-Watcher-W1-A-p-5979.html" target="_blank" title="SenseCAP Watcher">SenseCAP Watcher</a>
-- <a href="https://www.bilibili.com/video/BV1BHJtz6E2S/" target="_blank" title="ESP-HI Low Cost Robot Dog">ESP-HI Low Cost Robot Dog</a>
+常用可选参数：
+- `--width 184 --height 240`：输出尺寸（默认适配 ESP32-S3-BOX 320×240 屏幕居中展示）
+- `--fps 10 --colors 255`：帧率与调色板颜色数（`sierra2_4a` 抖动，保留透明通道）
+- `--gamma 1.52 --lift 18`：针对 ILI9342C 屏幕偏暗特性的 RGBA 提亮补偿
+- `--chrome /path/to/chrome`：手动指定浏览器路径（默认自动探测）
+- `--only neutral,speaking`：仅重烤指定片段
 
-<div style="display: flex; justify-content: space-between;">
-  <a href="docs/v1/lichuang-s3.jpg" target="_blank" title="LiChuang ESP32-S3 Development Board">
-    <img src="docs/v1/lichuang-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/espbox3.jpg" target="_blank" title="Espressif ESP32-S3-BOX3">
-    <img src="docs/v1/espbox3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/m5cores3.jpg" target="_blank" title="M5Stack CoreS3">
-    <img src="docs/v1/m5cores3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/atoms3r.jpg" target="_blank" title="AtomS3R + Echo Base">
-    <img src="docs/v1/atoms3r.jpg" width="240" />
-  </a>
-  <a href="docs/v1/magiclick.jpg" target="_blank" title="Magic Button 2.4">
-    <img src="docs/v1/magiclick.jpg" width="240" />
-  </a>
-  <a href="docs/v1/waveshare.jpg" target="_blank" title="Waveshare ESP32-S3-Touch-AMOLED-1.8">
-    <img src="docs/v1/waveshare.jpg" width="240" />
-  </a>
-  <a href="docs/v1/lilygo-t-circle-s3.jpg" target="_blank" title="LILYGO T-Circle-S3">
-    <img src="docs/v1/lilygo-t-circle-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/xmini-c3.jpg" target="_blank" title="XiaGe Mini C3">
-    <img src="docs/v1/xmini-c3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/movecall-cuican-esp32s3.jpg" target="_blank" title="CuiCan">
-    <img src="docs/v1/movecall-cuican-esp32s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/wmnologo_xingzhi_1.54.jpg" target="_blank" title="WMnologo-Xingzhi-1.54">
-    <img src="docs/v1/wmnologo_xingzhi_1.54.jpg" width="240" />
-  </a>
-  <a href="docs/v1/sensecap_watcher.jpg" target="_blank" title="SenseCAP Watcher">
-    <img src="docs/v1/sensecap_watcher.jpg" width="240" />
-  </a>
-  <a href="docs/v1/esp-hi.jpg" target="_blank" title="ESP-HI Low Cost Robot Dog">
-    <img src="docs/v1/esp-hi.jpg" width="240" />
-  </a>
-</div>
+输出 11 个无缝循环透明 GIF：
+`neutral.gif`、`listening.gif`、`speaking.gif`、`happy.gif`、`sad.gif`、`angry.gif`、`surprised.gif`、`thinking.gif`、`winking.gif`、`shy.gif`、`sleepy.gif`。
 
-## Software
+---
 
-### Firmware Flashing
+### 阶段 2：将 GIF 目录打包为 ESP32 `assets.bin` 并编译烧录（独立步骤）
 
-For beginners, it is recommended to use the firmware that can be flashed without setting up a development environment.
+前置依赖：
+- [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1)（含 `esp32s3` 工具链、`cmake`、`ninja`）
+- Python 3
 
-The firmware connects to the official [xiaozhi.me](https://xiaozhi.me) server by default. Personal users can register an account to use the Qwen real-time model for free.
+#### 2.1 打包 GIF 目录为 `mavatar_assets.bin`
 
-👉 [Beginner's Firmware Flashing Guide](https://docs.xiaozhi.me/en/firmware/flashing.html)
+```bash
+python3 tools/mesh-avatar/pack_mavatar_assets.py \
+  --gif-dir ./assets_out/gif \
+  --output ./assets_out/mavatar_assets.bin
+```
 
-### Development Environment
+打包脚本会自动生成 `index.json`（将小智 25 种情绪/状态映射到上述 11 个 GIF，同文件零重复占用）并调用仓库内置的 `scripts/spiffs_assets/spiffs_assets_gen.py` 生成资源镜像。
 
-- Cursor or VSCode
-- Install the ESP-IDF plugin. The minimum SDK is [ESP-IDF v6.0.1](https://github.com/espressif/esp-idf/releases/tag/v6.0.1); [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) is recommended. ESP-IDF 5.x is not supported.
-- Linux is better than Windows for faster compilation and fewer driver issues
-- This project uses Google C++ code style, please ensure compliance when submitting code
+#### 2.2 编译并烧录到 ESP32-S3-BOX
 
-Use the `release/v6.1` branch rather than the `v6.1` release tag: an ESP32-C3 Wi-Fi initialization failure with that tag is reported in [#2344](https://github.com/78/xiaozhi-esp32/issues/2344). After switching SDK revisions, run `git submodule update --init --recursive` in the ESP-IDF directory, source its `export.sh`, and run `idf.py fullclean` in this project before rebuilding.
+```bash
+# 仅编译
+IDF_PATH=~/esp/esp-idf ./tools/mesh-avatar/build_and_flash.sh
 
-### Developer Documentation
+# 编译并烧录（指定串口）
+IDF_PATH=~/esp/esp-idf ./tools/mesh-avatar/build_and_flash.sh --flash --port /dev/cu.usbmodemXXXX
+```
 
-- [Custom Board Guide](docs/custom-board.md) - Learn how to create custom boards for XiaoZhi AI
-- [OTA Configuration, Activation, and Firmware Updates](docs/ota.md) - Device bootstrap HTTP API and protocol capability reporting
-- [MCP Protocol IoT Control Usage](docs/mcp-usage.md) - Learn how to control IoT devices via MCP protocol
-- [MCP Protocol Interaction Flow](docs/mcp-protocol.md) - Device-side MCP protocol implementation
-- [MQTT + UDP Hybrid Communication Protocol Document](docs/mqtt-udp.md)
-- [A detailed WebSocket communication protocol document](docs/websocket.md)
+编译阶段 `xiaozhi-esp32` 的 CMake 会自动将 WakeNet 语音唤醒模型合并进 `build/configured_assets.bin` 并随固件一并烧录至 `assets` 分区。
 
-## Large Model Configuration
+---
 
-If you already have a XiaoZhi AI chatbot device and have connected to the official server, you can log in to the [xiaozhi.me](https://xiaozhi.me) console for configuration.
+## 致谢
 
-👉 [Backend Operation Video Tutorial (Old Interface)](https://www.bilibili.com/video/BV1jUCUY2EKM/)
-
-## Related Open Source Projects
-
-For server deployment on personal computers, refer to the following open-source projects:
-
-- [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server) Python server
-- [joey-zhou/xiaozhi-esp32-server-java](https://github.com/joey-zhou/xiaozhi-esp32-server-java) Java server
-- [AnimeAIChat/xiaozhi-server-go](https://github.com/AnimeAIChat/xiaozhi-server-go) Golang server
-- [hackers365/xiaozhi-esp32-server-golang](https://github.com/hackers365/xiaozhi-esp32-server-golang) Golang server
-
-Other client projects using the XiaoZhi communication protocol:
-
-- [huangjunsen0406/py-xiaozhi](https://github.com/huangjunsen0406/py-xiaozhi) Python client
-- [TOM88812/xiaozhi-android-client](https://github.com/TOM88812/xiaozhi-android-client) Android client
-- [100askTeam/xiaozhi-linux](http://github.com/100askTeam/xiaozhi-linux) Linux client by 100ask
-- [78/xiaozhi-sf32](https://github.com/78/xiaozhi-sf32) Bluetooth chip firmware by Sichuan
-- [QuecPython/solution-xiaozhiAI](https://github.com/QuecPython/solution-xiaozhiAI) QuecPython firmware by Quectel
-
-Custom Assets Tools:
-
-- [78/xiaozhi-assets-generator](https://github.com/78/xiaozhi-assets-generator) Custom Assets Generator (Wake words, fonts, emojis, backgrounds)
-
-## About the Project
-
-This is an open-source ESP32 project, released under the MIT license, allowing anyone to use it for free, including for commercial purposes.
-
-We hope this project helps everyone understand AI hardware development and apply rapidly evolving large language models to real hardware devices.
-
-If you have any ideas or suggestions, please feel free to raise Issues or join our [Discord](https://discord.gg/C759fGMBcZ) or QQ group: 1034828326
-
-## Star History
-
-<a href="https://star-history.com/#78/xiaozhi-esp32&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
- </picture>
-</a>
+- 上游固件：[78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)
+- 原版文档请参阅 [中文文档](README_zh.md) / [日本語](README_ja.md) / [`docs/`](docs/)。

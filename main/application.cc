@@ -235,6 +235,16 @@ void Application::Run() {
         if (bits & MAIN_EVENT_PLAYBACK_DRAINED) {
             if (audio_service_.IsPlaybackIdle()) {
                 notify_player_.OnPlaybackDrained();
+                if (tts_audio_active_.exchange(false)) {
+                    if (GetDeviceState() == kDeviceStateSpeaking) {
+                        auto display = Board::GetInstance().GetDisplay();
+                        if (!last_llm_emotion_.empty()) {
+                            display->SetEmotion(last_llm_emotion_.c_str());
+                        } else {
+                            display->SetEmotion("neutral");
+                        }
+                    }
+                }
             }
             // Deferred listening start (auto mode): the playback queue has
             // drained, so it is now safe to enable voice processing.
@@ -592,6 +602,13 @@ void Application::InitializeProtocol() {
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
         if (GetDeviceState() == kDeviceStateSpeaking) {
+            if (!tts_audio_active_.exchange(true)) {
+                Schedule([this]() {
+                    if (GetDeviceState() == kDeviceStateSpeaking && tts_audio_active_.load()) {
+                        Board::GetInstance().GetDisplay()->SetEmotion("speaking");
+                    }
+                });
+            }
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -709,7 +726,11 @@ void Application::InitializeProtocol() {
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
             if (cJSON_IsString(emotion)) {
-                Schedule([display, emotion_str = std::string(emotion->valuestring)]() {
+                Schedule([this, display, emotion_str = std::string(emotion->valuestring)]() {
+                    last_llm_emotion_ = emotion_str;
+                    if (GetDeviceState() == kDeviceStateSpeaking && tts_audio_active_.load()) {
+                        return;
+                    }
                     display->SetEmotion(emotion_str.c_str());
                 });
             }
@@ -1045,6 +1066,8 @@ void Application::HandleStateChangedEvent() {
     switch (new_state) {
         case kDeviceStateUnknown:
         case kDeviceStateIdle:
+            tts_audio_active_.store(false);
+            last_llm_emotion_.clear();
             // Keep a just-raised network error visible. SetDeviceState(idle)
             // queues STATE_CHANGED after Alert(), and the idle handler would
             // otherwise wipe the status, emotion, and chat message.
@@ -1058,13 +1081,17 @@ void Application::HandleStateChangedEvent() {
             audio_service_.EnableWakeWordDetection(true);
             break;
         case kDeviceStateConnecting:
+            tts_audio_active_.store(false);
             display->SetStatus(Lang::Strings::CONNECTING);
             display->SetEmotion("neutral");
             display->SetChatMessage("system", "");
             break;
         case kDeviceStateListening:
+            tts_audio_active_.store(false);
             display->SetStatus(Lang::Strings::LISTENING);
-            display->SetEmotion("neutral");
+            if (!display->SetEmotion("listening")) {
+                display->SetEmotion("neutral");
+            }
 
             // Make sure the audio processor is running
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
@@ -1083,6 +1110,11 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateSpeaking:
             display->SetStatus(Lang::Strings::SPEAKING);
+            tts_audio_active_.store(false);
+            last_llm_emotion_.clear();
+            if (!display->SetEmotion("thinking")) {
+                display->SetEmotion("neutral");
+            }
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
@@ -1093,6 +1125,7 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
+            display->SetEmotion("speaking");
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
             break;
