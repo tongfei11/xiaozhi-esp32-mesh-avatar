@@ -1,11 +1,14 @@
 # xiaozhi-esp32-mesh-avatar
 
-基于 [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)（v2.6.0 / ESP-IDF `release/v6.1`）改造的 **Mesh Avatar（`.mavatar`）动态角色固件**，通过离线烘焙透明动画序列帧 + LVGL 原生 `assets` 分区播放，在 ESP32-S3 上流畅驱动 2D 网格虚拟形象。
+基于 [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)（v2.6.0 / ESP-IDF `release/v6.1`）与 [shinshin86/mesh-avatar-studio](https://github.com/shinshin86/mesh-avatar-studio) 结合改造的 **Mesh Avatar（`.mavatar`）动态角色固件**，通过离线烘焙透明动画序列帧 + LVGL 原生 `assets` 分区播放，在 ESP32-S3 上流畅驱动 2D 网格虚拟形象。
 
-## 效果演示（录屏）
+## 效果演示
 
-<!-- 将实机录屏拖拽到 GitHub 编辑器或放入 docs/ 后替换下方占位 -->
-> 🎬 实机演示录屏待补充（可将 `.mp4` / `.gif` 拖入此处或链接至 `docs/demo.mp4`）。
+<p align="center">
+  <img src="docs/mesh-avatar-demo.gif" alt="ESP32-S3-BOX Mesh Avatar 效果演示" width="480" />
+</p>
+
+> 模拟展示 ESP32-S3-BOX（320×240）上的完整交互状态循环：待命 → 聆听 → 思考（音频未到先闭嘴）→ 说话口型同步 → 开心 / 俏皮情绪切换。
 
 ## 当前适配硬件
 
@@ -59,7 +62,7 @@
 - Node.js 18+
 - `ffmpeg`、`unzip`
 - 本机已安装 Google Chrome / Chromium
-- 本地可访问的 `mesh-avatar-studio` 目录（含已安装的 `vite`、`playwright` 依赖）
+- 本地 [Mesh Avatar Studio](https://github.com/shinshin86/mesh-avatar-studio) 目录（可通过 `npx create-mesh-avatar-studio` 初始化，含已安装的 `vite`、`playwright` 与 `@mesh-avatar` 运行时，用于制作/导出 `.mavatar` 并驱动离线渲染）
 
 ```bash
 node tools/mesh-avatar/bake_mavatar.mjs \
@@ -110,7 +113,8 @@ IDF_PATH=~/esp/esp-idf ./tools/mesh-avatar/build_and_flash.sh --flash --port /de
 
 ---
 
-## 致谢
+## 致谢与关联项目
 
 - 上游固件：[78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)
-- 原版文档请参阅 [中文文档](README_zh.md) / [日本語](README_ja.md) / [`docs/`](docs/)。
+- 2D 网格虚拟形象制作与运行时：[shinshin86/mesh-avatar-studio](https://github.com/shinshin86/mesh-avatar-studio)（[在线体验 / 说明页](https://shinshin86.github.io/mesh-avatar-studio/)）
+- 原版小智文档请参阅 [中文文档](README_zh.md) / [日本語](README_ja.md) / [`docs/`](docs/)。
